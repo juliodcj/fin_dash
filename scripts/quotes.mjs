@@ -20,10 +20,27 @@ const SIDRA_IPCA = 'https://apisidra.ibge.gov.br/values/t/1737/n1/all/v/63/p/all
 const RATES_FROM = '2010-01-01';
 const r4 = (n) => Math.round(n * 10000) / 10000;
 
+/**
+ * fetch com novas tentativas: Yahoo, Ipeadata e IBGE às vezes falham por alguns segundos
+ * (erro de rede, 403, 429 ou 5xx; em 12/12/2026 o Ipeadata não respondeu e o IBGE deu 403).
+ * Sem isso, uma falha passageira derruba o build do dia.
+ */
+async function fetchRetry(url, init, tries = 3) {
+  for (let i = 1; ; i++) {
+    try {
+      const res = await fetch(url, init);
+      if (res.ok || i >= tries || (res.status < 500 && res.status !== 403 && res.status !== 429)) return res;
+    } catch (e) {
+      if (i >= tries) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 5000 * i));
+  }
+}
+
 /** histórico diário de um ticker da B3 no formato PriceHistory do app */
 export async function fetchYahoo(ticker) {
   const url = `${YAHOO}/${encodeURIComponent(ticker)}.SA?range=10y&interval=1d&events=div,split`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (fin-dash)' } });
+  const res = await fetchRetry(url, { headers: { 'User-Agent': 'Mozilla/5.0 (fin-dash)' } });
   const body = await res.json().catch(() => null);
   const r = body?.chart?.result?.[0];
   if (!res.ok || !r) throw new Error(body?.chart?.error?.description ?? `erro ${res.status} no Yahoo`);
@@ -101,7 +118,7 @@ export async function fetchQuote(ticker) {
 }
 
 async function getJson(url, label) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (fin-dash)', Accept: 'application/json' } });
+  const res = await fetchRetry(url, { headers: { 'User-Agent': 'Mozilla/5.0 (fin-dash)', Accept: 'application/json' } });
   const body = await res.json().catch(() => null);
   if (!res.ok || !body) throw new Error(`erro ${res.status} no ${label}`);
   return body;
