@@ -4,15 +4,24 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-  # republica com as cotações do dia, após o fechamento da B3 (18h30 de Brasília, seg–sex),
-  # e de novo na manhã seguinte (8h, ter–sáb): o cron do GitHub costuma atrasar horas e o
-  # Yahoo às vezes só fecha o candle do dia de madrugada
+  # republica com as cotações do dia, após o fechamento da B3 (18h de Brasília, seg–sex).
+  # O GitHub atrasa horas ou simplesmente descarta execuções agendadas, sobretudo nos
+  # minutos cheios (:00, :30) — em 14 e 15/12/2026 nenhuma das duas rodou e o site ficou
+  # parado em 11/12. Por isso há vários horários, em minutos quebrados: basta um sair.
+  # (UTC; Brasília = UTC−3)
   schedule:
-    - cron: '30 21 * * 1-5'
-    - cron: '0 11 * * 2-6'
+    - cron: '17 22 * * 1-5'   # 19h17, logo após o fechamento
+    - cron: '43 1 * * 2-6'    # 22h43, se o Yahoo atrasou o candle
+    - cron: '23 10 * * 2-6'   # 7h23 do dia seguinte
+    - cron: '37 15 * * 2-6'   # 12h37 do dia seguinte (CDI do Ipeadata costuma sair de manhã)
 
 permissions:
   contents: read
+
+# execuções agendadas atrasadas podem se sobrepor; publica uma de cada vez
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
 
 # A publicação no GitHub Pages fica desligada até a variável do repositório PAGES_ENABLED
 # ser "true" (Settings › Secrets and variables › Actions › Variables), depois de ativar o
