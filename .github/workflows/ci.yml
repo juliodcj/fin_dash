@@ -40,6 +40,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run quotes
+        env:
+          # se Ipeadata/IBGE recusarem o runner, usa os índices do site já no ar
+          PUBLISHED_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         if: vars.PAGES_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

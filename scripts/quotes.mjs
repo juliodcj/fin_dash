@@ -172,7 +172,19 @@ async function main() {
   await mkdir(`${pub}/rates`, { recursive: true });
   for (const [name, fn] of [['cdi', fetchCdi], ['ipca', fetchIpca]]) {
     try {
-      const rows = await fn();
+      let rows;
+      try {
+        rows = await fn();
+      } catch (e) {
+        // Ipeadata e IBGE às vezes recusam os servidores do GitHub por dias seguidos (403,
+        // sem resposta): reaproveita os índices da versão já publicada para as cotações do
+        // dia não ficarem presas. CDI/IPCA atrasados um ou dois dias pesam pouco.
+        const base = process.env.PUBLISHED_URL;
+        if (!base) throw e;
+        console.warn(`${name.toUpperCase()}: ${e.message}; usando a versão publicada`);
+        rows = await getJson(new URL(`rates/${name}.json`, base.endsWith('/') ? base : `${base}/`), 'site publicado');
+        if (!Array.isArray(rows) || !rows.length) throw new Error(`site publicado sem ${name}.json`);
+      }
       await writeFile(`${pub}/rates/${name}.json`, JSON.stringify(rows));
       console.log(`${name.toUpperCase()}: ${rows.length} registros até ${Object.values(rows[rows.length - 1])[0]}`);
     } catch (e) {
