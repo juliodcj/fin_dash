@@ -2,7 +2,8 @@
 // - quotes/<TICKER>.json: cotações diárias da B3 pelo Yahoo Finance (que não libera
 //   chamadas do navegador);
 // - rates/cdi.json e rates/ipca.json: CDI diário (Ipeadata, série do Banco Central) e
-//   IPCA mensal (IBGE), no lugar da API SGS do Banco Central, que anda instável.
+//   IPCA mensal (IBGE), com o SGS do Banco Central como reserva e, por último, os índices
+//   do site já publicado.
 // O CI gera os arquivos após o fechamento e o `npm run dev` serve sob demanda (ver vite.config.ts).
 // data/history/<TICKER>.json ([["AAAA-MM-DD", fechamento], ...]) é um histórico oficial que tem
 // prioridade sobre o Yahoo nas datas que cobre; o Yahoo completa só os pregões posteriores.
@@ -16,6 +17,12 @@ const YAHOO = 'https://query1.finance.yahoo.com/v8/finance/chart';
 const IPEA_CDI = "https://www.ipeadata.gov.br/api/odata4/ValoresSerie(SERCODIGO='SGS366_CDI366')";
 /** IPCA, variação mensal em % (SIDRA, tabela 1737, variável 63) */
 const SIDRA_IPCA = 'https://apisidra.ibge.gov.br/values/t/1737/n1/all/v/63/p/all/h/n';
+/**
+ * Reserva: SGS do Banco Central (12 = CDI % a.d., 433 = IPCA % no mês). Instável às vezes, mas
+ * responde quando Ipeadata/IBGE recusam os servidores do GitHub. Séries diárias aceitam no
+ * máximo 10 anos por consulta.
+ */
+const SGS = 'https://api.bcb.gov.br/dados/serie/bcdata.sgs';
 /** início das séries publicadas: cobre carteiras de até ~15 anos sem pesar no celular */
 const RATES_FROM = '2010-01-01';
 const r4 = (n) => Math.round(n * 10000) / 10000;
@@ -124,8 +131,67 @@ async function getJson(url, label) {
   return body;
 }
 
-/** CDI diário: [{ date, rate }] com a taxa do dia em fração */
-export async function fetchCdi() {
+/** "dd/mm/aaaa" → "aaaa-mm-dd" */
+const isoBr = (d) => `${d.slice(6, 10)}-${d.slice(3, 5)}-${d.slice(0, 2)}`;
+/** "aaaa-mm-dd" → "dd/mm/aaaa" */
+const brIso = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
+
+/** série do SGS de RATES_FROM até hoje, em janelas de até 10 anos: [{ data, valor }] */
+async function fetchSgs(code) {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = [];
+  for (let y = Number(RATES_FROM.slice(0, 4)); `${y}-01-01` <= today; y += 9) {
+    const from = y === Number(RATES_FROM.slice(0, 4)) ? RATES_FROM : `${y}-01-01`;
+    const to = `${y + 8}-12-31` < today ? `${y + 8}-12-31` : today;
+    const body = await getJson(`${SGS}.${code}/dados?formato=json&dataInicial=${brIso(from)}&dataFinal=${brIso(to)}`, 'Banco Central');
+    if (!Array.isArray(body)) throw new Error('resposta inesperada do Banco Central');
+    rows.push(...body);
+  }
+  return rows;
+}
+
+/** tenta as fontes em ordem; se todas falharem, junta as mensagens */
+async function firstOk(label, sources) {
+  const errors = [];
+  for (const [name, fn] of sources) {
+    try {
+      return await fn();
+    } catch (e) {
+      errors.push(`${name}: ${e.message}`);
+      if (errors.length < sources.length) console.warn(`${label}: ${errors.at(-1)}; tentando a reserva`);
+    }
+  }
+  throw new Error(errors.join('; '));
+}
+
+/** CDI diário: [{ date, rate }] com a taxa do dia em fração (Ipeadata; reserva: Banco Central) */
+export const fetchCdi = () => firstOk('CDI', [['Ipeadata', fetchCdiIpea], ['Banco Central', fetchCdiSgs]]);
+
+/** IPCA mensal: [{ month, rate }] com a variação do mês em fração (IBGE; reserva: Banco Central) */
+export const fetchIpca = () => firstOk('IPCA', [['IBGE', fetchIpcaIbge], ['Banco Central', fetchIpcaSgs]]);
+
+async function fetchCdiSgs() {
+  const byDate = new Map();
+  for (const r of await fetchSgs(12)) {
+    const rate = Number(r.valor) / 100;
+    if (Number.isFinite(rate)) byDate.set(isoBr(r.data), rate);
+  }
+  const out = [...byDate].map(([date, rate]) => ({ date, rate })).filter((r) => r.date >= RATES_FROM)
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+  if (!out.length) throw new Error('Banco Central sem dados do CDI');
+  return out;
+}
+
+async function fetchIpcaSgs() {
+  const byMonth = new Map((await fetchSgs(433)).map((r) => [isoBr(r.data).slice(0, 7), Number(r.valor) / 100]));
+  const out = [...byMonth].map(([month, rate]) => ({ month, rate }))
+    .filter((r) => r.month >= RATES_FROM.slice(0, 7) && Number.isFinite(r.rate))
+    .sort((a, b) => (a.month < b.month ? -1 : 1));
+  if (!out.length) throw new Error('Banco Central sem dados do IPCA');
+  return out;
+}
+
+async function fetchCdiIpea() {
   const body = await getJson(IPEA_CDI, 'Ipeadata');
   const out = (body.value ?? [])
     .map((r) => ({ date: String(r.VALDATA).slice(0, 10), rate: r.VALVALOR / 100 }))
@@ -135,8 +201,7 @@ export async function fetchCdi() {
   return out;
 }
 
-/** IPCA mensal: [{ month, rate }] com a variação do mês em fração */
-export async function fetchIpca() {
+async function fetchIpcaIbge() {
   const body = await getJson(SIDRA_IPCA, 'IBGE');
   const out = body
     .map((r) => ({ month: `${String(r.D3C).slice(0, 4)}-${String(r.D3C).slice(4, 6)}`, rate: Number(r.V) / 100 }))

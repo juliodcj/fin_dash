@@ -117,6 +117,35 @@ describe('CDI e IPCA (scripts/quotes.mjs)', () => {
     expect(ipca.map((r) => r.month)).toEqual(['2026-08']);
     expect(ipca[0].rate).toBeCloseTo(0.0035, 12);
   });
+
+  it('usa o Banco Central quando Ipeadata e IBGE recusam', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('ipeadata') || url.includes('ibge')) return json(404, {});
+      if (url.includes('sgs.12/')) {
+        // consultas em janelas de 10 anos; a última traz os dias recentes
+        return url.includes('dataFinal=31/12/2018')
+          ? json(200, [{ data: '30/12/2009', valor: '0.03' }])
+          : json(200, [{ data: '02/10/2026', valor: '0.055131' }, { data: '01/10/2026', valor: '0.055131' }]);
+      }
+      return json(200, [{ data: '01/08/2026', valor: '0.35' }]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const cdi = await fetchCdi();
+    expect(cdi.map((c) => c.date)).toEqual(['2026-10-01', '2026-10-02']);
+    expect(cdi[0].rate).toBeCloseTo(0.00055131, 12);
+    expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes('sgs.12/'))[0])
+      .toContain('dataInicial=01/01/2010&dataFinal=31/12/2018');
+    const ipca = await fetchIpca();
+    expect(ipca.map((r) => r.month)).toEqual(['2026-08']);
+    expect(ipca[0].rate).toBeCloseTo(0.0035, 12);
+  });
+
+  it('junta os erros quando todas as fontes falham', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async () => json(404, {})));
+    await expect(fetchCdi()).rejects.toThrow('Ipeadata: erro 404 no Ipeadata; Banco Central: erro 404 no Banco Central');
+  });
 });
 
 describe('índices publicados', () => {
